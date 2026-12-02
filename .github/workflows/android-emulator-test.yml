@@ -1,0 +1,87 @@
+# Android emulator test — Aurora Store install proof
+#
+# Boots a Pixel API 34 emulator with KVM on a GitHub Actions ubuntu
+# runner (reactivecircus/android-emulator-runner), downloads the Aurora
+# Store APK fresh from F-Droid, installs it, launches it, screenshots
+# it, and uploads the screenshots as artifacts.
+#
+# Cost: free — 2,000 Actions minutes/month on free accounts, unlimited
+# minutes on public repos. One run costs roughly 5–10 minutes.
+#
+# Limits: the runner is ephemeral and automation-only. The emulator
+# dies when the job ends (6 h max per job), so this is a test pipeline,
+# NOT a phone you can use every day. See README.md.
+
+name: Android emulator test
+
+on:
+  workflow_dispatch: {}
+  push:
+    branches: [main]
+    paths:
+      - .github/workflows/android-emulator-test.yml
+      - scripts/install-and-verify.sh
+
+jobs:
+  emulator-test:
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    steps:
+      - name: Check out repo
+        uses: actions/checkout@v6
+
+      - name: Check KVM is available
+        run: |
+          if [ -e /dev/kvm ]; then
+            echo "KVM device present: $(ls -l /dev/kvm)"
+          else
+            echo "::error::/dev/kvm is missing on this runner — hardware-accelerated emulator cannot start. Retry later, or use a larger runner."
+            exit 1
+          fi
+
+      - name: Enable KVM group permissions
+        run: |
+          echo 'KERNEL=="kvm", GROUP="kvm", MODE="0666", OPTIONS+="static_node=kvm"' | sudo tee /etc/udev/rules.d/99-kvm4all.rules
+          sudo udevadm control --reload-rules
+          sudo udevadm trigger --name-match=kvm
+
+      - name: Download Aurora Store APK fresh from F-Droid
+        run: |
+          set -euo pipefail
+          # Resolve the current suggested version code from F-Droid's API;
+          # fall back to 76 (Aurora Store 4.8.4, verified 2026-12-02) if the
+          # API is unreachable, so the run never depends on a stale APK.
+          VERSION_CODE="$(curl -fsSL --max-time 30 'https://f-droid.org/api/v1/packages/com.aurora.store' \
+            | python3 -c 'import json,sys; print(json.load(sys.stdin).get("suggestedVersionCode") or 76)' \
+            || echo 76)"
+          echo "Aurora Store version code: ${VERSION_CODE}"
+          APK_URL="https://f-droid.org/repo/com.aurora.store_${VERSION_CODE}.apk"
+          echo "Downloading ${APK_URL}"
+          curl -fSL --max-time 120 -o aurora-store.apk "${APK_URL}"
+          SIZE="$(stat -c%s aurora-store.apk)"
+          echo "Downloaded aurora-store.apk: ${SIZE} bytes"
+          if [ "${SIZE}" -lt 1000000 ]; then
+            echo "::error::APK is suspiciously small (${SIZE} bytes) — download failed."
+            exit 1
+          fi
+          # Must be a real Android package (has AndroidManifest.xml).
+          unzip -l aurora-store.apk | grep -q 'AndroidManifest.xml' \
+            || { echo "::error::Downloaded file is not an Android package."; exit 1; }
+          echo "APK verified as an Android package."
+
+      - name: Boot emulator, install and verify Aurora Store
+        uses: reactivecircus/android-emulator-runner@v2
+        with:
+          api-level: 34
+          target: google_apis
+          arch: x86_64
+          profile: pixel_7_pro
+          script: bash scripts/install-and-verify.sh
+
+      - name: Upload screenshots
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: emulator-screenshots
+          path: screenshots/
+          retention-days: 30
