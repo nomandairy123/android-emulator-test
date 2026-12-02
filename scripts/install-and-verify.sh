@@ -66,12 +66,21 @@ fi
 
 echo "== 4. Launch Aurora Store =="
 adb shell monkey -p "${PKG}" -c android.intent.category.LAUNCHER 1 >/dev/null 2>&1
-sleep 5
-FOCUS="$(adb shell dumpsys window 2>/dev/null | grep -m1 'mCurrentFocus' || true)"
-echo "Current focus: ${FOCUS}"
+# Fix 2026-12-02: Aurora's cold start can take longer than the old single
+# check after a fixed 5 s sleep (runs #3/#4 failed on identical code while
+# run #2 passed). Poll the focused window for up to 30 s instead.
+FOCUS=""
+for i in $(seq 1 10); do
+  sleep 3
+  FOCUS="$(adb shell dumpsys window 2>/dev/null | grep -m1 'mCurrentFocus' || true)"
+  echo "Focus check ${i}/10: ${FOCUS}"
+  case "${FOCUS}" in
+    *"${PKG}"*) break ;;
+  esac
+done
 case "${FOCUS}" in
   *"${PKG}"*) pass "Aurora Store is in the foreground" ;;
-  *)           fail "Aurora Store is not in the foreground: ${FOCUS}" ;;
+  *)           fail "Aurora Store is not in the foreground after 30 s: ${FOCUS}" ;;
 esac
 
 echo "== 5. Screenshots =="
